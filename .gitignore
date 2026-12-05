@@ -1,0 +1,10 @@
+.env
+backend/db.sqlite3
+backend/media/
+__pycache__/
+.pytest_cache/
+frontend/node_modules/
+frontend/.next/
+nginx/certs/
+.claude/
+*.pyc

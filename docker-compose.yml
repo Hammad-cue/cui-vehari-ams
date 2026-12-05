@@ -1,0 +1,67 @@
+# Production-style stack (plan §12.3). Copy .env.example to .env and fill the secrets first.
+x-django: &django
+  build: ./backend
+  env_file: .env
+  environment:
+    MYSQL_HOST: mysql
+    REDIS_URL: redis://redis:6379/1
+    CELERY_BROKER_URL: redis://redis:6379/0
+    MEDIA_ROOT: /app/media
+    DISK_CHECK_PATH: /mysql-data
+    DJANGO_DEBUG: "0"  # never debug in this stack, whatever .env says
+    NUM_PROXIES: "1"  # nginx
+  volumes: [media:/app/media, "mysql:/mysql-data:ro"]  # read-only: the daily disk check measures the DB volume
+  depends_on:
+    mysql: { condition: service_healthy }
+    redis: { condition: service_started }
+  restart: unless-stopped
+
+services:
+  mysql:
+    image: mysql:8.0
+    command: ["--innodb-buffer-pool-size=2G", "--log-bin-trust-function-creators=1", "--wait-timeout=300"]
+    environment:
+      MYSQL_DATABASE: ams
+      MYSQL_USER: ams
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes: [mysql:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  django:
+    <<: *django
+    command: sh -c "python manage.py migrate --noinput && gunicorn ams.wsgi -b 0.0.0.0:8000 -w 4 --access-logfile -"
+
+  celery_worker:
+    <<: *django
+    command: celery -A ams worker -Q high,low -c 4 -l info
+
+  celery_beat:
+    <<: *django
+    command: celery -A ams beat -l info --schedule /tmp/celerybeat-schedule  # /app is read-only for the ams user
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["80:80", "443:443", "8081:8081"]  # 80 redirects to 443; 8081 = ADMS port the ZKTeco machines point at
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/maintenance.html:/usr/share/nginx/html/maintenance.html:ro
+      - ./nginx/certs:/etc/nginx/certs:ro  # server.crt + server.key (README: TLS)
+    depends_on: [django, frontend]
+    restart: unless-stopped
+
+volumes:
+  mysql:
+  media:
